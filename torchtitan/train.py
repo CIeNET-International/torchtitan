@@ -4,6 +4,7 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
+from torch.profiler import profile, schedule, ProfilerActivity
 import dataclasses
 import importlib
 import json
@@ -651,6 +652,7 @@ class Trainer(torch.distributed.checkpoint.stateful.Stateful):
         logger.info(f"Training starts at step {self.step + 1}")
 
         with (
+            profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], schedule=schedule(skip_first=20, wait=1, warmup=1, active=1, repeat=1), record_shapes=True, with_stack=True, experimental_config=torch._C._profiler._ExperimentalConfig(verbose=True), on_trace_ready=trace_handler) as prof,
             maybe_enable_profiling(
                 job_config.profiling,
                 global_step=self.step,
@@ -688,6 +690,7 @@ class Trainer(torch.distributed.checkpoint.stateful.Stateful):
                     torch_profiler.step()
                 if memory_profiler:
                     memory_profiler.step()
+                prof.step()
 
                 # reduce timeout after first train step for faster signal
                 # (assuming lazy init and compilation are finished)
@@ -772,6 +775,12 @@ def main(trainer_class: type[Trainer]) -> None:
             torch.distributed.destroy_process_group()
         logger.info("Process group destroyed")
 
+
+def trace_handler(p):
+    rank = torch.distributed.get_rank()
+    filename = f"trace_{rank}_{p.step_num}.json"
+    p.export_chrome_trace(filename)
+    #print(p.key_averages(group_by_stack_n=5).table(sort_by="self_cpu_time_total", row_limit=10))
 
 if __name__ == "__main__":
     main(Trainer)
